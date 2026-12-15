@@ -1,5 +1,6 @@
 import math
 from functools import cache
+from itertools import chain
 
 import torch
 import torch.nn as nn
@@ -264,7 +265,7 @@ class LokrModule(LycorisBaseModule):
         if w1a is not None:
             lora_dim = w1a.size(1)
         elif w2a is not None:
-            lora_dim = w2a.size(1)
+            lora_dim = w2a.size(0) if t2 is not None else w2a.size(1)
         else:
             full_matrix = True
             lora_dim = 1
@@ -275,44 +276,35 @@ class LokrModule(LycorisBaseModule):
         else:
             out_dim, in_dim = w1.shape
 
-        shape_s = [out_dim, in_dim]
+        w1_shape = (out_dim, in_dim)
 
-        if w2 is None:
-            out_dim *= w2a.size(0)
-            in_dim *= w2b.size(1)
+        if w2 is not None:
+            w2_shape = w2.shape[:2]
+        elif t2 is not None:
+            # Tucker stores both factors as (rank, channels) and the kernel in T2.
+            w2_shape = (w2a.size(1), w2b.size(1))
         else:
-            out_dim *= w2.size(0)
-            in_dim *= w2.size(1)
+            width = w2b.size(1)
+            if hasattr(orig_module, "kernel_size"):
+                # W2_b folds the kernel into its input axis.
+                width //= math.prod(orig_module.kernel_size)
+            w2_shape = (w2a.size(0), width)
+        out_dim *= w2_shape[0]
+        in_dim *= w2_shape[1]
 
-        if (
-            shape_s[0] == factorization(out_dim, -1)[0]
-            and shape_s[1] == factorization(in_dim, -1)[0]
-        ):
-            factor = -1
-        else:
-            w1_shape = w1.shape if w1 is not None else (w1a.size(0), w1b.size(1))
-            w2_shape = w2.shape if w2 is not None else (w2a.size(0), w2b.size(1))
-            shape_group_1 = (w1_shape[0], w2_shape[0])
-            shape_group_2 = (w1_shape[1], w2_shape[1])
-            w_shape = (w1_shape[0] * w2_shape[0], w1_shape[1] * w2_shape[1])
-            factor1 = max(w1.shape) if w1 is not None else max(w1a.size(0), w1b.size(1))
-            factor2 = max(w2.shape) if w2 is not None else max(w2a.size(0), w2b.size(1))
-            if (
-                w_shape[0] % factor1 == 0
-                and w_shape[1] % factor1 == 0
-                and factor1 in shape_group_1
-                and factor1 in shape_group_2
+        factor2 = max(w2.shape) if w2 is not None else max(w2a.size(0), w2b.size(1))
+        factor = min(max(w1_shape), factor2)
+        # A factor need not divide both channel counts; verify its actual split.
+        candidates = chain(
+            (-1, *w1_shape, *w2_shape),
+            range(max(w1_shape) + 1, math.isqrt(max(out_dim, in_dim)) + 1),
+        )
+        for candidate in candidates:
+            if factorization(out_dim, candidate) == (w1_shape[0], w2_shape[0]) and (
+                factorization(in_dim, candidate) == (w1_shape[1], w2_shape[1])
             ):
-                factor = factor1
-            elif (
-                w_shape[0] % factor2 == 0
-                and w_shape[1] % factor2 == 0
-                and factor2 in shape_group_1
-                and factor2 in shape_group_2
-            ):
-                factor = factor2
-            else:
-                factor = min(factor1, factor2)
+                factor = candidate
+                break
 
         module = cls(
             lora_name,
