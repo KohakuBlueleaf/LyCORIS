@@ -1,6 +1,8 @@
 import unittest
+import tempfile
 from itertools import product
 from parameterized import parameterized
+from safetensors.torch import save_file
 
 import torch
 import torch.nn as nn
@@ -17,6 +19,8 @@ from lycoris.modules import (
     GLoRAModule,
     DyLoraModule,
     IA3Module,
+    get_module,
+    make_module,
 )
 
 modules: list[LycorisBaseModule] = [
@@ -65,6 +69,94 @@ patch_forward_param_list = list(
 
 
 class LycorisModuleTests(unittest.TestCase):
+    @parameterized.expand(
+        list(product(range(4), (-1, 2, 4, 8), ("plain", "both", "full")))
+        + [(0, 32, mode, 64, 16) for mode in ("plain", "both")]
+        + [(0, 41, mode, 2400, 720) for mode in ("plain", "both")]
+        + [
+            (dim, 16, mode, 64, 16)
+            for dim, mode in product((1, 2, 3), ("plain", "both"))
+        ]
+    )
+    @torch.no_grad()
+    def test_lokr_checkpoint_channel_factors(
+        self, conv_dim, factor, mode, in_channels=144, out_channels=24
+    ):
+        if conv_dim:
+            base = getattr(nn, f"Conv{conv_dim}d")(
+                in_channels, out_channels, 3, padding=1
+            )
+            x = torch.randn(1, in_channels, *([3] * conv_dim))
+        else:
+            base = nn.Linear(in_channels, out_channels)
+            x = torch.randn(2, in_channels)
+        source = LokrModule(
+            "test",
+            base,
+            lora_dim=1,
+            alpha=1,
+            factor=factor,
+            decompose_both=mode == "both",
+            full_matrix=mode == "full",
+        )
+        generator = torch.Generator().manual_seed(7)
+        for param in source.parameters():
+            param.copy_(torch.randn(param.shape, generator=generator) * 0.05)
+        state = source.state_dict()
+        prefixed = {f"test.{key}": value for key, value in state.items()}
+        module_type, params = get_module(prefixed, "test")
+        restored = make_module(module_type, params, "test", base)
+        restored.load_state_dict(state, strict=True)
+        for key, value in state.items():
+            self.assertTrue(torch.equal(value, restored.state_dict()[key]), key)
+
+        w1 = state.get("lokr_w1")
+        if w1 is None:
+            w1 = state["lokr_w1_a"] @ state["lokr_w1_b"]
+        w2 = state.get("lokr_w2")
+        if w2 is None:
+            w2 = state["lokr_w2_a"] @ state["lokr_w2_b"]
+            if conv_dim:
+                w2 = w2.reshape(
+                    w2.shape[0], base.weight.shape[1] // w1.shape[1], *base.kernel_size
+                )
+        # The saved factors define delta W independently of factor inference.
+        delta = torch.einsum("ab,cd...->acbd...", w1, w2).reshape_as(base.weight)
+        if conv_dim:
+            expected = getattr(F, f"conv{conv_dim}d")(
+                x, base.weight + delta, base.bias, padding=base.padding
+            )
+        else:
+            expected = F.linear(x, base.weight + delta, base.bias)
+        torch.testing.assert_close(restored(x), expected)
+
+    @torch.no_grad()
+    def test_kohya_lokr_checkpoint_for_unet_conv(self):
+        from lycoris.kohya import create_network_from_weights
+
+        unet = nn.Sequential(nn.Conv2d(1920, 640, 3, padding=1))
+        name = "lora_unet_0"
+        source = LokrModule(name, unet[0], lora_dim=1, alpha=1, factor=-1)
+        generator = torch.Generator().manual_seed(12)
+        for param in source.parameters():
+            param.copy_(torch.randn(param.shape, generator=generator) * 0.05)
+        state = {f"{name}.{key}": value for key, value in source.state_dict().items()}
+        x = torch.randn(1, 1920, 3, 3)
+        source.apply_to()
+        expected = unet(x)
+        source.restore()
+        with tempfile.TemporaryDirectory() as directory:
+            path = f"{directory}/lokr.safetensors"
+            save_file(state, path)
+            restored, loaded = create_network_from_weights(1, path, None, None, unet)
+        restored.apply_to(None, unet, apply_text_encoder=False, apply_unet=True)
+        try:
+            restored.load_state_dict(loaded, strict=True)
+            self.assertEqual(len(restored.unet_loras), 1)
+            torch.testing.assert_close(unet(x), expected)
+        finally:
+            restored.restore()
+
     @staticmethod
     def make_fp8_model(*, include_linear=False, include_adaln=False, dim=4):
         class Fp8Linear(nn.Linear):
