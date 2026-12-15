@@ -265,7 +265,7 @@ class LokrModule(LycorisBaseModule):
         if w1a is not None:
             lora_dim = w1a.size(1)
         elif w2a is not None:
-            lora_dim = w2a.size(1)
+            lora_dim = w2a.size(0) if t2 is not None else w2a.size(1)
         else:
             full_matrix = True
             lora_dim = 1
@@ -278,16 +278,17 @@ class LokrModule(LycorisBaseModule):
 
         w1_shape = (out_dim, in_dim)
 
-        if w2 is None:
-            w2_shape = (w2a.size(0), w2b.size(1))
-            if t2 is None and hasattr(orig_module, "kernel_size"):
-                # W2_b folds the kernel into its input axis, not the channel factor.
-                w2_shape = (
-                    w2_shape[0],
-                    w2_shape[1] // math.prod(orig_module.kernel_size),
-                )
-        else:
+        if w2 is not None:
             w2_shape = w2.shape[:2]
+        elif t2 is not None:
+            # Tucker stores both factors as (rank, channels) and the kernel in T2.
+            w2_shape = (w2a.size(1), w2b.size(1))
+        else:
+            width = w2b.size(1)
+            if hasattr(orig_module, "kernel_size"):
+                # W2_b folds the kernel into its input axis.
+                width //= math.prod(orig_module.kernel_size)
+            w2_shape = (w2a.size(0), width)
         out_dim *= w2_shape[0]
         in_dim *= w2_shape[1]
 

@@ -73,6 +73,7 @@ class LycorisModuleTests(unittest.TestCase):
         list(product(range(4), (-1, 2, 4, 8), ("plain", "both", "full")))
         + [(0, 32, mode, 64, 16) for mode in ("plain", "both")]
         + [(0, 41, mode, 2400, 720) for mode in ("plain", "both")]
+        + [(2, 12, mode, 288, 36, 4) for mode in ("plain", "both")]
         + [
             (dim, 16, mode, 64, 16)
             for dim, mode in product((1, 2, 3), ("plain", "both"))
@@ -80,7 +81,7 @@ class LycorisModuleTests(unittest.TestCase):
     )
     @torch.no_grad()
     def test_lokr_checkpoint_channel_factors(
-        self, conv_dim, factor, mode, in_channels=144, out_channels=24
+        self, conv_dim, factor, mode, in_channels=144, out_channels=24, tucker_rank=None
     ):
         if conv_dim:
             base = getattr(nn, f"Conv{conv_dim}d")(
@@ -93,9 +94,10 @@ class LycorisModuleTests(unittest.TestCase):
         source = LokrModule(
             "test",
             base,
-            lora_dim=1,
-            alpha=1,
+            lora_dim=tucker_rank or 1,
+            alpha=tucker_rank or 1,
             factor=factor,
+            use_tucker=tucker_rank is not None,
             decompose_both=mode == "both",
             full_matrix=mode == "full",
         )
@@ -114,7 +116,14 @@ class LycorisModuleTests(unittest.TestCase):
         if w1 is None:
             w1 = state["lokr_w1_a"] @ state["lokr_w1_b"]
         w2 = state.get("lokr_w2")
-        if w2 is None:
+        if tucker_rank is not None:
+            w2 = torch.einsum(
+                "ij...,ic,jd->cd...",
+                state["lokr_t2"],
+                state["lokr_w2_a"],
+                state["lokr_w2_b"],
+            )
+        elif w2 is None:
             w2 = state["lokr_w2_a"] @ state["lokr_w2_b"]
             if conv_dim:
                 w2 = w2.reshape(
