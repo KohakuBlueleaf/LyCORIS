@@ -29,7 +29,7 @@ config system allows you to:
 * Use different setting for specific module type/module
 * Enable training for specific module type/module
 
-You can check [example config](../example_configs/preset_configs/example.toml) for example usage.
+You can check [example config](../../example_configs/preset_configs/example.toml) for example usage.
 
 
 ### arguments
@@ -50,4 +50,4 @@ You can check [example config](../example_configs/preset_configs/example.toml) f
 * module_algo_map/name_algo_map `dict[str, str]`
   * to apply different settings (for example: algo, dim, alpha, ...etc) to different class/name.
     * only enabled if the module/name is trained. (Ensure the target_module/name include it)
-  * Check [example.toml](../example_configs/preset_configs/example.toml) for the full format.
+  * Check [example.toml](../../example_configs/preset_configs/example.toml) for the full format.
