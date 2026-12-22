@@ -65,6 +65,36 @@ def _base_grad(grad, dtype):
     return None if dtype is None else grad.to(dtype)
 
 
+class KronMixFn(torch.autograd.Function):
+    """Linear mix across LoKr groups with a token-parallel factor gradient."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x, weight):
+        return torch.nn.functional.linear(x, weight)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.save_for_backward(*inputs)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        dx = grad @ weight if ctx.needs_input_grad[0] else None
+        # Flattening tokens and channels into one long reduction can leave
+        # cuBLAS with one block for the entire small factor. Reduce per token
+        # and round only once, after the FP32 sum over tokens.
+        dy = grad.reshape(-1, *grad.shape[-2:])
+        inputs = x.reshape(-1, *x.shape[-2:])
+        if torch.is_grad_enabled():
+            # bmm(out_dtype=...) has no derivative for higher-order gradients.
+            partials = torch.bmm(dy.mT.float(), inputs.float())
+        else:
+            partials = torch.bmm(dy.mT, inputs, out_dtype=torch.float32)
+        return dx, partials.sum(0).to(weight.dtype)
+
+
 class KronApplyFn(torch.autograd.Function):
     """[base +] scale * x @ kron(w1, w2)^T; base (the base layer's output) is
     added in the kernel's store and returned in its own dtype."""

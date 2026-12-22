@@ -8,7 +8,12 @@ import torch.nn.functional as F
 
 from .general import rebuild_tucker, FUNC_LIST
 from .general import factorization
-from ..kernels.autograd.lokr import lokr_kron_bypass, lokr_kron_weight, rank_scale
+from ..kernels.autograd.lokr import (
+    KronMixFn,
+    lokr_kron_bypass,
+    lokr_kron_weight,
+    rank_scale,
+)
 from ..kernels.dispatch import fused_backends
 from ..kernels.select import FUSED, call_compiled, choose, static_scale
 
@@ -235,6 +240,31 @@ def diff_weight(*weights, gamma=1.0, backend=None):
     )
 
 
+_HAS_BMM_OUT_DTYPE = hasattr(torch.ops.aten.bmm, "dtype")
+
+
+def _mix_groups(x, weight):
+    # Cap the partials at 64 bytes per token. Bounding each dimension
+    # separately can change Inductor's dynamic linear lowering.
+    if (
+        _HAS_BMM_OUT_DTYPE
+        and x.is_cuda
+        and torch.version.cuda is not None
+        and x.dtype == torch.bfloat16
+        and torch.is_grad_enabled()
+        and weight.requires_grad
+        and weight.numel() <= 16
+        and 32 <= x.size(-2) <= 4096
+        and x.numel() >= (1 << 18) * x.size(-1)
+        and (
+            weight.dtype == x.dtype
+            or (weight.dtype == torch.float32 and torch.is_autocast_enabled())
+        )
+    ):
+        return KronMixFn.apply(x, weight.to(x.dtype))
+    return F.linear(x, weight)
+
+
 def _kron_bypass(h, w1, w1a, w1b, w2, w2a, w2b, t, scale, extra_args):
     """y = scale · vec(w1 · unvec(h) · w2ᵀ), as a grouped op chain on h."""
     use_w1 = w1 is not None
@@ -296,12 +326,12 @@ def _kron_bypass(h, w1, w1a, w1b, w2, w2a, w2b, t, scale, extra_args):
         # -> b, f, vp, ..., uq
         hb = hb.view(B, -1, *hb.shape[1:])
         h_cross_group = hb.transpose(1, -1)
+        hc = F.linear(h_cross_group, c)
     else:
         # b, ..., uq, vq
         # -> b, ..., vq, uq
-        h_cross_group = hb.transpose(-1, -2)
+        hc = _mix_groups(hb.transpose(-1, -2), c)
 
-    hc = F.linear(h_cross_group, c)
     if is_conv:
         # b, f, vp, ..., up
         # -> b, up, vp, ... ,f
