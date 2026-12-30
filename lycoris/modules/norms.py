@@ -83,7 +83,7 @@ class NormModule(LycorisBaseModule):
                     else add_scaled(org_bias, self.b_norm.to(device), scale)
                 ),
             )
-        drop = torch.rand(self.dim, device=device) < self.rank_dropout
+        drop = torch.rand(self.dim, device=device) > self.rank_dropout
         weight = self.w_norm.to(device) * drop * scale
         if org_bias is not None:
             bias = self.b_norm.to(device) * drop * scale
