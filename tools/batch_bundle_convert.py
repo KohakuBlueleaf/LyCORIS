@@ -58,6 +58,9 @@ def unpack_bundle(lora, verbose, step="", emb_format=".pt"):
         if lora_key.startswith("bundle_emb"):
             bundle_keys.append(lora_key)
             _, emb, *rest = lora_key.split(".")
+            # The name becomes a file name, so it must not carry a path.
+            if os.path.basename(emb) != emb:
+                raise ValueError(f"Unsafe embedding name in bundle key: {lora_key!r}")
             emb = emb + step
             if emb not in emb_dict:
                 emb_dict[emb] = {}
