@@ -238,10 +238,10 @@ class GLoRAModule(LycorisBaseModule):
 
         if self.rank_dropout and self.training:
             drop_a = (
-                torch.rand(self.lora_dim, device=ax_mid.device) < self.rank_dropout
+                torch.rand(self.lora_dim, device=ax_mid.device) > self.rank_dropout
             ).to(ax_mid.dtype)
             drop_b = (
-                torch.rand(self.lora_dim, device=bx_mid.device) < self.rank_dropout
+                torch.rand(self.lora_dim, device=bx_mid.device) > self.rank_dropout
             ).to(bx_mid.dtype)
             if self.rank_dropout_scale:
                 drop_a /= drop_a.mean()

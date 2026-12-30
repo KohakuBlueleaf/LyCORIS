@@ -19,6 +19,7 @@ from lycoris.modules import (
     GLoRAModule,
     DyLoraModule,
     IA3Module,
+    NormModule,
     get_module,
     make_module,
 )
@@ -386,6 +387,30 @@ class LycorisModuleTests(unittest.TestCase):
         torch.sum(test_output).backward()
         state_dict = net.state_dict()
         net.load_state_dict(state_dict)
+
+    @torch.no_grad()
+    def test_rank_dropout_is_the_dropped_share(self):
+        dim = 10000
+        torch.manual_seed(0)
+        norm = NormModule("test", nn.LayerNorm(dim), rank_dropout=0.1)
+        norm.w_norm.fill_(1)
+        norm.train()
+        weight, _ = norm.make_weight()
+        self.assertAlmostEqual((weight == 1).float().mean().item(), 0.1, delta=0.02)
+
+        glora = GLoRAModule(
+            "test", nn.Linear(1, 1), 1, dim, dim, rank_dropout=0.1, bypass_mode=True
+        )
+        glora.org_forward = nn.Identity()
+        glora.a2.weight.fill_(1)
+        glora.b2.weight.fill_(1)
+        glora.train()
+        # One branch at a time: the output is then the number of kept ranks.
+        for on, off in ((glora.a1, glora.b1), (glora.b1, glora.a1)):
+            on.weight.fill_(1)
+            off.weight.fill_(0)
+            kept = glora.bypass_forward_diff(torch.ones(1, 1)).item() / dim
+            self.assertAlmostEqual(kept, 0.9, delta=0.02)
 
     def test_kohya_lokr_discovers_fp8_linear_and_handles_bf16_no_autocast(self):
         from lycoris.kohya import create_network
