@@ -166,6 +166,31 @@ class LycorisModuleTests(unittest.TestCase):
         finally:
             restored.restore()
 
+    @parameterized.expand(
+        [
+            (False, False),
+            ("False", False),
+            ("false", False),
+            (True, True),
+            ("True", True),
+        ]
+    )
+    def test_decompose_both_accepts_strings(self, value, expected):
+        from lycoris.kohya import create_network
+        from lycoris.wrapper import create_lycoris
+
+        class Block(nn.Sequential):  # a module name in the default preset
+            pass
+
+        args = dict(algo="lokr", factor=4, decompose_both=value)
+        unet = nn.Sequential(Block(nn.Linear(16, 16)))
+        kohya = create_network(1, 1, 1, None, None, unet, **args)
+        wrapper = create_lycoris(
+            nn.Sequential(Block(nn.Linear(16, 16))), 1, 1, 1, **args
+        )
+        for lora in (kohya.unet_loras[0], wrapper.loras[0]):
+            self.assertEqual(hasattr(lora, "lokr_w1_a"), expected)
+
     @staticmethod
     def make_fp8_model(*, include_linear=False, include_adaln=False, dim=4):
         class Fp8Linear(nn.Linear):

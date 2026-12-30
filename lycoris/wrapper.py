@@ -127,7 +127,7 @@ def create_lycoris(
         use_scalar=use_scalar,
         network_module=algo,
         train_norm=train_norm,
-        decompose_both=kwargs.get("decompose_both", False),
+        decompose_both=str_bool(kwargs.get("decompose_both", False)),
         factor=kwargs.get("factor", -1),
         block_size=block_size,
         constraint=constraint,
