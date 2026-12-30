@@ -309,6 +309,15 @@ class LycorisModuleTests(unittest.TestCase):
         # attr access test
         net.org_weight
 
+    @parameterized.expand(device_and_dtype)
+    def test_lokr_rank_dropout_on_device(self, device, dtype):
+        base = nn.Linear(16, 16).to(device, dtype)
+        net = LokrModule("test", base, 1, 4, 1, rank_dropout=0.5).to(device, dtype)
+        net.apply_to()
+        net.train()
+        base(torch.randn(2, 16, device=device, dtype=dtype)).sum().backward()
+        self.assertIsNotNone(net.lokr_w1.grad)
+
     @parameterized.expand(patch_forward_param_list)
     def test_lycoris_modules_bypass_mode(
         self, module, base, device_dtype, wd, tucker, scalar
